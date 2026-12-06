@@ -1,5 +1,5 @@
 // Accounts a wallet can show, and the subset it can sign for; shared by the web app and the extension.
-import { PQWALLET_ENTRY, bootstrapAddress, decodeGetInfoResult, deriveAccountKeys, isRefusal, registeredPublicKey, wipe, type Chain, type PqKeys } from "koinos-pq-core";
+import { PQWALLET_ENTRY, bootstrapAddress, checkPqwalletAccount, decodeGetInfoResult, deriveAccountKeys, isRefusal, registeredPublicKey, wipe, type AccountCheck, type Chain, type PqKeys } from "koinos-pq-core";
 
 /**
  * Wallets built before 2026-10-19 derived their account address from a wiped (all-zero) seed when the
@@ -88,6 +88,17 @@ async function steady<T>(read: () => Promise<T>, tries = 3): Promise<T> {
     }
   }
 }
+/**
+ * The chain's own record of an account, judged: is the contract there the one this wallet installs (by the
+ * hash of its bytecode), and does it decide calls, transactions and uploads? Finding an account only asks
+ * the contract who it answers to; an account installed with the command-line tool and never locked, or one
+ * on another build, answers the same and is still open to its first, ordinary key. Throws when the node
+ * cannot be asked, so "no answer" is never shown as "all is well" or as a warning.
+ */
+export function accountCheck(chain: Chain, address: string): Promise<AccountCheck> {
+  return steady(() => checkPqwalletAccount(chain, address));
+}
+
 /** Is the pqwallet contract at this address, with a key registered? "No" only on the node's word; throws when it cannot be asked. */
 async function contractAt(chain: Chain, address: string): Promise<{ deployed: boolean; keyRegistered: boolean }> {
   try {

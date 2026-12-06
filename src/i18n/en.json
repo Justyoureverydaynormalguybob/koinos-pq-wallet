@@ -438,5 +438,7 @@
   "a run like abc or 123": "a run like abc or 123",
   "at most {mana}": "at most {mana}",
   "(the site asked for {mana}; the wallet tries the transaction first and sets what it needs)": "(the site asked for {mana}; the wallet tries the transaction first and sets what it needs)",
-  "(the wallet tries the transaction first and sets what it needs)": "(the wallet tries the transaction first and sets what it needs)"
+  "(the wallet tries the transaction first and sets what it needs)": "(the wallet tries the transaction first and sets what it needs)",
+  "This account runs a contract this wallet does not know: another version of the account contract, or a different contract that answers the same way. The wallet cannot tell you what protects it.": "This account runs a contract this wallet does not know: another version of the account contract, or a different contract that answers the same way. The wallet cannot tell you what protects it.",
+  "Not fully locked. Part of this account still answers to its first, ordinary key, not only to your post-quantum key, so it is not protected the way this wallet's accounts are. The lock step of the koinos-pq command-line tool finishes it.": "Not fully locked. Part of this account still answers to its first, ordinary key, not only to your post-quantum key, so it is not protected the way this wallet's accounts are. The lock step of the koinos-pq command-line tool finishes it."
 }

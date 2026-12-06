@@ -12,13 +12,13 @@ import QRCode from "qrcode";
 import {
   Chain, NETWORKS, formatKoin, isAddress, short, type HistoryItem, type Network, deriveKeys, mnemonicToSeed, newMnemonic, parseSeedInput,
   seedToMnemonic, bytesToHex, hexToBytes, wipe, type PqKeys, bootstrapAddress, UnconfirmedSendError, estimateSetupCosts, pqwalletInfo, setupPqwalletAccount,
-  type SetupCosts, type SetupResult, type SetupStatus,
+  type AccountCheck, type SetupCosts, type SetupResult, type SetupStatus,
 } from "koinos-pq-core";
 import {
   decryptVault, deriveSlotKeyBytes, encryptVault, localVaultStore, MAX_ACCOUNTS, MIN_PASSPHRASE_LENGTH, needsRewrite, newFile, openVault, reencryptVault, SLOT_COUNT, toFile, withSlot,
   type AccountRecord, type VaultData, type VaultFile,
 } from "../core/vault";
-import { MAX_DERIVED_ACCOUNTS, accountKeys, accountName, canSign, detectAccounts, displayLabel, nextAccountKey, walletAccounts, wipeAccountKeys, type FoundAccount } from "../core/accounts";
+import { MAX_DERIVED_ACCOUNTS, accountCheck, accountKeys, accountName, canSign, detectAccounts, displayLabel, nextAccountKey, walletAccounts, wipeAccountKeys, type FoundAccount } from "../core/accounts";
 import { AddressBook, addressBookNamespace, localBookStore, type Assessment } from "../core/addressbook";
 import { SealedStore, fillerValue, lengthen, seal, storeKeyFrom } from "../core/sealed-store";
 import { WcBridge, type WcSession, wipeWcStorage } from "./wc-bridge";
@@ -191,6 +191,8 @@ interface State {
   unconfirmed: Record<string, { txId: string; amount: string; symbol: string; burned: boolean; at: number }>;
   /** per network: the activated account found from the seed (null: none; missing: not checked yet) */
   detected: Record<string, FoundAccount[]>;
+  /** per network, per address: the chain's own record of the account, judged (missing: not asked yet, or no answer) */
+  checks: Record<string, Record<string, AccountCheck>>;
   /** per network: the next account of these words when it holds funds but is not activated (null: it holds nothing; missing: not checked) */
   waiting: Record<string, { key: number; address: string; mana: bigint } | null>;
   waitingAt: Record<string, number>;
@@ -458,6 +460,7 @@ export class App {
       storeKey: null,
       unconfirmed: {},
       detected: {},
+      checks: {},
       waiting: {},
       waitingAt: {},
       names: null,
@@ -648,6 +651,7 @@ export class App {
     this.s.history = null;
     this.s.sent = null;
     this.s.detected = {};
+    this.s.checks = {};
     this.s.waiting = {};
     this.s.waitingAt = {};
     this.s.change = null;
@@ -769,6 +773,36 @@ export class App {
     if (mana.status === "rejected" && head.status === "rejected") throw new Error(tr("cannot reach the {net} node: {why}", { net: this.network.name, why: (head.reason as Error).message }));
     this.refreshPrice();
     void this.fillTokenBalances(a.address);
+    void this.checkShown(a);
+  }
+  /** accounts whose record is being read right now, as "network:address" */
+  private checking = new Set<string>();
+  /** when a read last got no answer, so a node that never answers is asked once a minute, not at every tick */
+  private checkFailedAt = new Map<string, number>();
+  /**
+   * Once per account, network and unlocked session: ask the chain for its own record of the account on
+   * screen (bytecode hash and the three authority flags) and keep the verdict; the home screen warns when
+   * the account is not what this wallet's activation leaves behind. A node that gives no answer is asked
+   * again at the next refresh.
+   */
+  private async checkShown(a: Account) {
+    if (a.mode !== "pqwallet" || !canSign(a)) return;
+    const net = this.network.name;
+    const key = `${net}:${a.address}`;
+    if (this.s.checks[net]?.[a.address] || this.checking.has(key)) return;
+    if (Date.now() - (this.checkFailedAt.get(key) ?? 0) < 60_000) return;
+    this.checking.add(key);
+    const keys = this.s.keys;
+    try {
+      const check = await accountCheck(this.chain(), a.address);
+      if (!keys || this.s.keys !== keys || this.network.name !== net) return; // locked or switched meanwhile
+      (this.s.checks[net] ??= {})[a.address] = check;
+      if (this.checkNotice(a) && this.s.screen === "home" && !this.s.busy && this.account()?.address === a.address) this.render();
+    } catch {
+      this.checkFailedAt.set(key, Date.now()); // no answer: asked again later
+    } finally {
+      this.checking.delete(key);
+    }
   }
   /**
    * balance_of on every listed token but KOIN, three at a time (the public nodes answer HTML to bursts),
@@ -873,6 +907,7 @@ export class App {
         }
       }
       const a = this.account();
+      if (a) void this.checkShown(a);
       const before = this.s.balance;
       const none = () => Promise.reject(new Error("no account"));
       const [head, balance, mana] = await Promise.allSettled([chain.headHeight(), a ? chain.balance(a.address) : none(), a ? chain.mana(a.address) : none()]);
@@ -1272,6 +1307,7 @@ export class App {
       st.result = result;
       const known = this.s.detected[net] ?? [];
       if (!known.some((f) => f.address === result.account)) this.s.detected[net] = [...known, { address: result.account, key: st.key }];
+      delete this.s.checks[net]?.[result.account]; // read again now that the activation is mined
       this.s.accountIndex = this.accounts().find((a) => a.address === result.account)?.index ?? 0;
     } catch (e) {
       st.failed = (e as Error).message || String(e);
@@ -2706,6 +2742,16 @@ export class App {
       <div class="row tight" style="margin-bottom:12px">${button(tr("Finish activating account {n}", { n: w.key + 1 }), { action: "new-account", variant: "primary" })}</div>`;
   }
 
+  /** The warning for an account that has a contract but is not what this wallet's activation leaves behind. */
+  private checkNotice(a: Account): string {
+    const c = this.s.checks[this.network.name]?.[a.address];
+    if (!c || !c.meta) return ""; // not asked yet, or nothing installed here (another network's account)
+    let out = "";
+    if (!c.knownContract) out += notice("warn", tr("This account runs a contract this wallet does not know: another version of the account contract, or a different contract that answers the same way. The wallet cannot tell you what protects it."));
+    if (!c.locked) out += notice("warn", tr("Not fully locked. Part of this account still answers to its first, ordinary key, not only to your post-quantum key, so it is not protected the way this wallet's accounts are. The lock step of the koinos-pq command-line tool finishes it."));
+    return out;
+  }
+
   private vHome() {
     const a = this.account();
     const s = this.s;
@@ -2722,6 +2768,7 @@ export class App {
       ${section("01", tr("Account"), hexStrip(a.address))}
       ${this.accountPicker()}
       ${this.waitingNotice()}
+      ${this.checkNotice(a)}
       ${card(`
         <span class="lbl">${esc(a.label)} · ${esc(this.network.name)}</span>
         ${addressStrip(a.address)}

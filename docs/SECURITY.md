@@ -931,3 +931,43 @@ contract-controlled accounts in the same way; token transfers, the burn and cont
 
 The wallet now says so in words when the chain gives this answer (0.19.6).
 
+
+## The chain's own record of the account is checked (0.19.7)
+
+*Found by.* An outside source review of 4 December 2026 (`pgarciagon/post-quantum-koinos`,
+`docs/M0-SPARAN-REVIEW.md`, "Review gap inferred from source"): the last step of an activation and the
+search for a wallet's accounts read `get_info` and the registered public key, and nothing else.
+
+*Why that is not enough.* Those two reads ask the contract who it answers to. They do not say that the
+contract is the reviewed one, nor that it decides everything. The chain keeps that separately, per
+address: the hash of the bytecode and three flags, one each for calls, transactions and uploads. An
+account installed with the command-line tool and never locked has the right key registered and still
+lets its first, ordinary key replace the contract; so does one carrying a build from before the
+17 October review fixes. Both looked finished to the wallet. An activation by this wallet sets all three
+flags in the same transaction as the upload, so its own accounts were not affected: the gap was in
+taking up an account that something else had started, and in restoring one.
+
+*What changed.*
+
+- The core reads the chain's record with the `get_contract_metadata` system call (number 112, through
+  `chain.invoke_system_call`) and judges it: the hash must be the bundled contract's, and all three flags
+  must be set (`Chain.contractMeta`, `checkPqwalletAccount`).
+- Activation checks it twice. Before anything is signed, when a contract is already installed at the
+  address: if it is another build or not locked, nothing is sent. And as the last step, after the
+  registered key is compared: the activation is reported as done only if the record matches.
+- The home screen checks the account it shows, once per account, network and unlocked session, and warns
+  in words when the contract is not the known one or the account is not fully locked. It does not block
+  sending: the owner must still be able to move funds out.
+
+*Limits.* The record comes from the node, like every other read; a node that lies about balances can lie
+about this too. When the node gives no answer the wallet shows no warning and asks again later, so a node
+that never answers this call leaves the account unchecked, without saying so. The wallet does not lock an
+unlocked account itself; that is still the command-line tool's `lock` step. Watch-only accounts and the
+devnet's native address are not checked. A future contract version will need its hash added to the core,
+or accounts on it will be shown as unknown.
+
+*Checked.* On 6 December 2026 the mainnet and Harbinger nodes answered the call for the accounts in this
+repository's records (`1LQYsdp...`, `14PpxNm...`, `1FqXVbj...`): the bundled hash and all three flags in
+each case. Tests: `test/account-check.test.ts` here and in the core.
+
+The core changes are koinos-pq-core `9187710`, which this version pins.
