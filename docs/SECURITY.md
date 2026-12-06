@@ -971,3 +971,17 @@ repository's records (`1LQYsdp...`, `14PpxNm...`, `1FqXVbj...`): the bundled has
 each case. Tests: `test/account-check.test.ts` here and in the core.
 
 The core changes are koinos-pq-core `9187710`, which this version pins.
+
+## A send to the sending account is stopped before signing; a refusal is shown in words (0.19.8)
+
+Reported from the phone on 6 December 2026 (0.19.7, mainnet): a KOIN send from an account to its own
+address came back as the raw answer of the node, `{"error":"cannot transfer to yourself","code":1,...}`.
+The token contract refuses such a transfer; the node turned the transaction away when it was submitted, so
+nothing was mined and no mana was used. Not a fault in the account or its contract.
+
+- The Send screens (tokens and collectibles) now refuse the sending account's own address before anything
+  is signed, and say why.
+- Any refusal by the chain that reaches the wallet's own screens is shown as "The chain refused it:" and
+  the chain's words, not as the JSON it arrives in (`nodeSaid`, already used for dapp transactions).
+
+Tests: `test/multi-account.test.ts`.

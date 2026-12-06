@@ -40,6 +40,9 @@ const reads: string[] = [];
 /** addresses whose next read the node answers with a gateway error page instead of JSON */
 const flakyOnce = new Set<string>();
 const FLAKE = Symbol("flake");
+/** when set, the node refuses the next submitted transaction with this message, as the chain does for a reverted one */
+let refuseNext: string | null = null;
+const REFUSE = Symbol("refuse");
 function answer(req: { method: string; params: Record<string, unknown> }): unknown {
   if (req.method === "chain.get_head_info") return { head_topology: { height: "100" } };
   if (req.method === "chain.get_account_rc") return { rc: manaOf.get((req.params as { account: string }).account) ?? "500000000" };
@@ -56,6 +59,7 @@ function answer(req: { method: string; params: Record<string, unknown> }): unkno
     if (entry_point === 0x5c721497) return { result: b64(concat([fieldVarint(1, 500000000n)])) };
     return { result: "" };
   }
+  if (req.method === "chain.submit_transaction" && refuseNext) return REFUSE;
   if (req.method === "chain.submit_transaction") {
     submitted.push((req.params as { transaction: Tx }).transaction);
     return { receipt: { rc_used: "1" } };
@@ -76,6 +80,12 @@ beforeAll(async () => {
         res.statusCode = 502;
         res.setHeader("content-type", "text/html");
         res.end("<html><body>Bad gateway</body></html>");
+        return;
+      }
+      if (result === REFUSE) {
+        const message = refuseNext!;
+        refuseNext = null;
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: r.id, error: { code: -32603, message, data: JSON.stringify({ code: 1, logs: [`transaction reverted: ${message}`] }) } }));
         return;
       }
       res.end(JSON.stringify({ jsonrpc: "2.0", id: r.id, result }));
@@ -291,5 +301,43 @@ describe("several accounts through the screens (jsdom, a fake node over HTTP)", 
     await settle();
     click(root, "lock");
     manaOf.clear();
+  }, 120_000);
+
+  it("refuses a send to the account's own address before anything is signed, and shows a chain refusal in words", async () => {
+    activate(0);
+    manaOf.clear();
+    manaOf.set(addressOf(1), "0");
+    submitted.length = 0;
+    localStorage.clear();
+    localStorage.setItem("koinos-pq-wallet/network", "devnet");
+    localStorage.setItem("koinos-pq-wallet/devnet-rpc", rpc);
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    new App(root);
+    click(root, "import");
+    await submit(root, "import", { seed: bytesToHex(SEED) });
+    await submit(root, "passphrase", { p1: "main kettle orbit plank", p2: "main kettle orbit plank" });
+    await new Promise((r) => setTimeout(r, 600));
+    const p = root.querySelector<HTMLSelectElement>('select[name="account"]')!;
+    p.value = [...p.options].find((o) => /^Your account/.test(o.textContent!.trim()))!.value;
+    p.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    const banner = () => root.querySelector('[data-banner="error"]')?.textContent?.trim() ?? "";
+
+    // to itself: the token contract would refuse it ("cannot transfer to yourself"), so the wallet says so first
+    click(root, "send");
+    await submit(root, "send", { to: addressOf(0), amount: "1" });
+    expect(banner()).toMatch(/the account you are sending from/);
+    expect(root.querySelector("h1")?.textContent).toMatch(/^Send/);
+    expect(submitted.length).toBe(0);
+
+    // a refusal by the chain is shown as what the chain said, not as the JSON it came in
+    refuseNext = "account balance is too low";
+    await submit(root, "send", { to: "1FqXVbjZnMo2cUNj56LNCrc8R22RWDmq1t", amount: "1" });
+    if (/First time sending here/.test(root.querySelector("h1")?.textContent ?? "")) await submit(root, "send-confirm", {}, ["checked"]);
+    expect(refuseNext).toBeNull(); // the node was asked
+    expect(banner()).toBe("The chain refused it: account balance is too low");
+    expect(submitted.length).toBe(0);
+    click(root, "lock");
   }, 120_000);
 });

@@ -19,6 +19,7 @@ import {
   type AccountRecord, type VaultData, type VaultFile,
 } from "../core/vault";
 import { MAX_DERIVED_ACCOUNTS, accountCheck, accountKeys, accountName, canSign, detectAccounts, displayLabel, nextAccountKey, walletAccounts, wipeAccountKeys, type FoundAccount } from "../core/accounts";
+import { nodeSaid } from "../core/approval";
 import { AddressBook, addressBookNamespace, localBookStore, type Assessment } from "../core/addressbook";
 import { SealedStore, fillerValue, lengthen, seal, storeKeyFrom } from "../core/sealed-store";
 import { WcBridge, type WcSession, wipeWcStorage } from "./wc-bridge";
@@ -734,7 +735,9 @@ export class App {
     try {
       await fn();
     } catch (e) {
-      this.s.error = (e as Error).message || String(e);
+      // a refusal by the chain arrives as the JSON of the node's answer: show what it said, not the JSON
+      const said = nodeSaid(e);
+      this.s.error = said.verdict ? tr("The chain refused it: {why}", { why: said.text }) : (e as Error).message || String(e);
     } finally {
       this.s.busy = null;
       this.render();
@@ -2287,6 +2290,12 @@ export class App {
           this.render();
           return;
         }
+        if (to === a.address) {
+          // token contracts refuse it ("cannot transfer to yourself"): say so before anything is signed
+          this.s.error = tr("That is the address of the account you are sending from. Tokens cannot be sent from an account to itself; choose another address.");
+          this.render();
+          return;
+        }
         if (findToken(this.tokenList(), to) || this.collectionList().some((c) => c.address === to)) {
           this.s.error = tr("That address is a token or collection contract, not someone's account. Anything sent to it is lost.");
           this.render();
@@ -2382,6 +2391,11 @@ export class App {
         const assessment = this.s.book?.assess(to, this.ownAddresses()) ?? { kind: "new" as const };
         if (assessment.kind === "invalid") {
           this.s.error = tr("That is not a valid Koinos address (check every character; the checksum does not match).");
+          this.render();
+          return;
+        }
+        if (to === a.address) {
+          this.s.error = tr("That is the address of the account you are sending from. Choose another address.");
           this.render();
           return;
         }
