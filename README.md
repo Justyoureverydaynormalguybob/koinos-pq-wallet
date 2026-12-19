@@ -102,6 +102,16 @@ line, five days from empty); and KOIN's **value in dollars** under the balance, 
 KoinDX's KOIN/vUSD pool through the node the wallet already uses (`src/core/price.ts`), so no price server
 is involved. It is a spot price from a small pool: shown with "≈", never used to compute an amount.
 
+Since 0.20.0: **skins and wallpapers** (Settings › Appearance). Besides light, dark and "follow the system"
+there are two skins. **Basic** is an everyday wallet: the home card shows the account's name, a short
+address that copies the whole one, the balance, and mana as a bar; the screens leave out what only an
+engineer reads (the head block, address bytes, section numbers, signature sizes, transaction ids) and say
+the rest in plain words. "Burn for VHP" moves to Settings › Mining there, and the test dapp leaves the
+list. Warnings, confirmations, the dapp approval sheet and the full address on Receive are the same in
+every skin. **Graffiti** is dark with a pink accent. A **wallpaper** sits faintly behind the app: six
+one-colour motifs that take the skin's own colour, three pieces of graffiti art, or a picture of the
+user's own, which is shrunk on the device, kept there and never uploaded (`src/core/wallpaper.ts`).
+
 ```
 koinos-pq-core          keys (24 words <-> seed -> key -> address), the two signature formats, chain reads,
                         account setup, a koilib-compatible PqSigner, a protobuf-lite encoder (no eval)

@@ -31,6 +31,7 @@ import {
 } from "./components";
 import { isExtension, isNative } from "./platform";
 import { AccountNames } from "../core/names";
+import { CUSTOM_OPACITY, GRAFFITI_WALLPAPER, WALLPAPERS, WALL_CUSTOM, WALL_NONE, clearCustomWallpaper, customWallpaperUrl, hasCustomWallpaper, saveCustomWallpaper, wallpaperById } from "../core/wallpaper";
 import { fmtDuration, fmtUsd, koinUsd, manaFullIn, usdValue } from "../core/price";
 import { LANGUAGES, currentLanguage, initLanguage, isLang, setLanguage, t as tr } from "../i18n";
 import { scanAddress, type Scanner } from "./scan";
@@ -107,7 +108,9 @@ interface NftState {
 }
 const emptyNft = (): NftState => ({ tokens: {}, meta: {}, collection: null, token: null });
 
-type Theme = "system" | "light" | "dark";
+type Theme = "system" | "light" | "dark" | "basic" | "graffiti";
+const THEMES: Theme[] = ["system", "light", "dark", "basic", "graffiti"];
+const asTheme = (x: string | null | undefined): Theme => (THEMES.includes(x as Theme) ? (x as Theme) : "system");
 
 interface DappState {
   open: boolean;
@@ -184,6 +187,8 @@ interface State {
   /** Android: FLAG_SECURE all the time (off by default); the 24-words screens are always covered */
   blockCapture: boolean;
   theme: Theme;
+  /** "none", a built-in wallpaper's id, or "custom" */
+  wallpaper: string;
   /** 24 words of a decoy wallet being set up */
   pendingDecoy: string | null;
   sendCheck: SendCheck | null;
@@ -215,6 +220,8 @@ const PREF_LOCK_ON_HIDE = "koinos-pq-wallet/lock-on-hide";
 const PREF_CLIPBOARD_WIPE = "koinos-pq-wallet/clipboard-wipe";
 const PREF_BLOCK_CAPTURE = "koinos-pq-wallet/block-capture";
 const PREF_THEME = "koinos-pq-wallet/theme";
+/** "none", a built-in's id, or "custom" (the picture itself is in IndexedDB, see core/wallpaper.ts) */
+const PREF_WALLPAPER = "koinos-pq-wallet/wallpaper";
 const PREF_HIDE_ZERO = "koinos-pq-wallet/hide-zero";
 const PREF_WC_PROJECT = "koinos-pq-wallet/wc-project-id";
 /** the Reown project id (a public identifier, not a secret): VITE_WC_PROJECT_ID at build time, else the project's own; Settings overrides it */
@@ -357,6 +364,41 @@ export function applyTheme(theme: Theme) {
   else el.dataset.theme = theme;
 }
 
+/**
+ * The networks the Settings picker offers, as [value, label]. The detailed look lists all three as they are
+ * named in the code. Basic offers the two public ones by name; the developers' devnet only shows while it is
+ * the one in use, so nobody is left on a network the picker does not list.
+ */
+export function networkChoices(basic: boolean, current: string): Array<[string, string]> {
+  const names = Object.keys(NETWORKS);
+  if (!basic) return names.map((n) => [n, n === "testnet" ? "testnet (Harbinger)" : n]);
+  return names.filter((n) => n !== "devnet" || current === "devnet").map((n) => [n, n.charAt(0).toUpperCase() + n.slice(1)]);
+}
+
+const WALL_PROPS = ["--wall-image", "--wall-opacity", "--wall-size", "--wall-repeat", "--wall-position"];
+/**
+ * The wallpaper is these custom properties and a data-wall attribute, which tokens.css reads on html::before.
+ * `customUrl` is the blob: URL of the user's own picture when `id` is "custom". An unknown id, or "custom"
+ * with no picture, shows nothing.
+ */
+export function applyWallpaper(id: string, customUrl: string | null = null) {
+  const el = document.documentElement, st = el.style;
+  const builtin = wallpaperById(id);
+  const image = builtin ? builtin.css : id === WALL_CUSTOM && customUrl ? `url("${customUrl}")` : null;
+  if (!image) {
+    for (const p of WALL_PROPS) st.removeProperty(p);
+    delete el.dataset.wall;
+    return;
+  }
+  st.setProperty("--wall-image", image);
+  st.setProperty("--wall-opacity", String(builtin ? builtin.opacity : CUSTOM_OPACITY));
+  st.setProperty("--wall-size", builtin ? builtin.size : "cover");
+  st.setProperty("--wall-repeat", builtin ? builtin.repeat : "no-repeat");
+  st.setProperty("--wall-position", builtin ? builtin.position : "center");
+  // a motif is painted in the skin's own colour; a picture (the graffiti art, the user's own) keeps its colours
+  el.dataset.wall = builtin ? builtin.kind : "picture";
+}
+
 export interface AppOptions {
   /** live poll period in ms; 0 turns it off (tests) */
   livePollMs?: number;
@@ -405,6 +447,9 @@ export class App {
   private sheetShownAt = 0;
   /** what the window flag was last set to (null = never set) */
   private secureOn: boolean | null = null;
+  /** the blob: URL of the user's own wallpaper while it is shown, and whether such a picture is stored */
+  private wallUrl: string | null = null;
+  private ownWall = false;
 
   constructor(root: HTMLElement, opts: AppOptions = {}) {
     this.root = root;
@@ -415,7 +460,8 @@ export class App {
     this.browser = opts.browser ?? PqBrowser;
     this.bridgeScript = opts.bridgeScript;
     const stored = localVaultStore.load();
-    const theme = (pref.get(PREF_THEME) ?? "system") as Theme;
+    const theme = asTheme(pref.get(PREF_THEME));
+    const wall = pref.get(PREF_WALLPAPER) ?? WALL_NONE;
     this.s = {
       screen: stored ? "unlock" : "welcome",
       file: null,
@@ -452,7 +498,8 @@ export class App {
       lockOnHide: pref.get(PREF_LOCK_ON_HIDE) !== "0",
       clipboardWipe: pref.get(PREF_CLIPBOARD_WIPE) !== "0",
       blockCapture: pref.get(PREF_BLOCK_CAPTURE) === "1",
-      theme: ["light", "dark"].includes(theme) ? theme : "system",
+      theme,
+      wallpaper: wall === WALL_CUSTOM || wallpaperById(wall) ? wall : WALL_NONE,
       pendingDecoy: null,
       sendCheck: null,
       setup: null,
@@ -472,6 +519,7 @@ export class App {
     };
     if (!NETWORKS[this.s.networkName]) this.s.networkName = "testnet";
     applyTheme(this.s.theme);
+    void this.showWallpaper();
     initLanguage();
     if (this.native) {
       // the hardware back button on Android (no-op elsewhere); the plugin is loaded on demand
@@ -538,6 +586,14 @@ export class App {
   }
 
   // ---------- derived ----------
+  /**
+   * The Basic skin is more than colours: the screens leave out what only an engineer reads (block numbers,
+   * address bytes, signature sizes, transaction ids) and say the rest in everyday words. Nothing is hidden
+   * that a decision depends on: warnings, confirmations and the full address on Receive are the same.
+   */
+  private get basic(): boolean {
+    return this.s.theme === "basic";
+  }
   private get network(): Network {
     const n = NETWORKS[this.s.networkName]!;
     if (n.name === "devnet") {
@@ -691,6 +747,52 @@ export class App {
    * the screen again, so a form being filled in is left alone. What must stay until the user acts (a
    * request to approve, an account waiting to be activated, "Try again") belongs in the screen, not here.
    */
+  /**
+   * Shows the chosen wallpaper. It is one choice for the whole app, not per wallet: a picture that changed
+   * with the wallet would tell a decoy wallet from the real one. The user's own picture is read from
+   * IndexedDB; if it is gone (site data cleared) the choice falls back to none.
+   */
+  private async showWallpaper() {
+    const old = this.wallUrl;
+    this.wallUrl = null;
+    if (this.s.wallpaper === WALL_CUSTOM) {
+      this.wallUrl = await customWallpaperUrl();
+      this.ownWall = !!this.wallUrl;
+      if (!this.wallUrl) {
+        this.s.wallpaper = WALL_NONE;
+        pref.set(PREF_WALLPAPER, WALL_NONE);
+      }
+    } else if (!this.ownWall) {
+      this.ownWall = await hasCustomWallpaper();
+    }
+    applyWallpaper(this.s.wallpaper, this.wallUrl);
+    if (old) URL.revokeObjectURL(old);
+  }
+  /** The user's own picture: shrunk and stored on this device (core/wallpaper.ts), then shown. */
+  private async useOwnWallpaper(file: File) {
+    try {
+      if (file.size > 30 * 1024 * 1024) throw new Error(tr("That picture is too large. Choose one under 30 MB."));
+      await saveCustomWallpaper(file);
+      this.ownWall = true;
+      this.s.wallpaper = WALL_CUSTOM;
+      pref.set(PREF_WALLPAPER, WALL_CUSTOM);
+      await this.showWallpaper();
+      this.s.notice = tr("Wallpaper set. The picture stays on this device.");
+    } catch (e) {
+      this.s.error = tr("Could not use that picture: {why}", { why: (e as Error).message || String(e) });
+    }
+    this.render();
+  }
+  private async removeOwnWallpaper() {
+    await clearCustomWallpaper();
+    this.ownWall = false;
+    if (this.s.wallpaper === WALL_CUSTOM) {
+      this.s.wallpaper = WALL_NONE;
+      pref.set(PREF_WALLPAPER, WALL_NONE);
+    }
+    await this.showWallpaper();
+  }
+
   private bannerTimers: { notice?: { text: string; id: number }; error?: { text: string; id: number } } = {};
   private autoHideBanners() {
     for (const kind of ["notice", "error"] as const) {
@@ -957,13 +1059,15 @@ export class App {
   private patchLive() {
     const s = this.s;
     const headEl = this.root.querySelector<HTMLElement>("#ticker-head");
-    if (headEl && s.head !== null) headEl.textContent = `head ${fmtInt(s.head)}`;
+    if (headEl && s.head !== null && !this.basic) headEl.textContent = `head ${fmtInt(s.head)}`; // Basic shows the network's name only
     const balEl = this.root.querySelector<HTMLElement>("#home-balance .bal .v");
     if (balEl && s.balance !== null) balEl.textContent = fmtAmount(formatKoin(s.balance));
     const manaEl = this.root.querySelector<HTMLElement>("#home-mana");
-    if (manaEl && s.mana !== null) manaEl.textContent = fmtAmount(formatKoin(s.mana, 2));
+    if (manaEl && s.mana !== null) manaEl.textContent = this.basic ? this.manaPercent() : fmtAmount(formatKoin(s.mana, 2));
+    const barEl = this.root.querySelector<HTMLElement>("#home-mana-bar"); // the Basic skin's bar
+    if (barEl) barEl.style.width = `${this.manaPercentNumber()}%`;
     const fullEl = this.root.querySelector<HTMLElement>("#home-mana-full");
-    if (fullEl) fullEl.textContent = this.manaFullLine();
+    if (fullEl) fullEl.textContent = this.basic ? this.manaNote() : this.manaFullLine();
     const usdEl = this.root.querySelector<HTMLElement>("#home-usd");
     if (usdEl) usdEl.textContent = this.usdLine();
   }
@@ -1278,6 +1382,11 @@ export class App {
   }
   private manaLine(mana: bigint | null, required: bigint): string {
     const need = formatKoin(required, 2);
+    if (this.basic) {
+      // an address that was never activated has spent nothing, so its mana is what it holds
+      if (mana === null) return tr("Checking what the account holds…");
+      return mana >= required ? tr("The account has enough. Activating…") : tr("The account has {mana} of the {need} {unit} it needs.", { mana: formatKoin(mana, 2), need, unit: this.unit() });
+    }
     if (mana === null) return tr("Mana now: checking… (needs {need})", { need });
     return tr("Mana now: {mana} {state}", { mana: formatKoin(mana, 2), state: mana >= required ? tr("(enough, activating)") : tr("(needs {need})", { need }) });
   }
@@ -1680,10 +1789,28 @@ export class App {
       this.render();
     }
     if (t instanceof HTMLSelectElement && t.name === "theme") {
-      const theme = (["light", "dark"].includes(t.value) ? t.value : "system") as Theme;
+      const theme = asTheme(t.value);
       this.s.theme = theme;
       pref.set(PREF_THEME, theme);
       applyTheme(theme);
+      // Graffiti comes with its paint: if no wallpaper is chosen yet, it brings one (the picker below shows it)
+      if (theme === "graffiti" && this.s.wallpaper === WALL_NONE) {
+        this.s.wallpaper = GRAFFITI_WALLPAPER;
+        pref.set(PREF_WALLPAPER, this.s.wallpaper);
+        void this.showWallpaper();
+      }
+      this.render(); // Basic changes what the screens say, not only their colours
+    }
+    if (t instanceof HTMLSelectElement && t.name === "wallpaper") {
+      this.s.wallpaper = (t.value === WALL_CUSTOM && this.ownWall) || wallpaperById(t.value) ? t.value : WALL_NONE;
+      pref.set(PREF_WALLPAPER, this.s.wallpaper);
+      void this.showWallpaper();
+    }
+    if (t instanceof HTMLInputElement && t.name === "wallpaper-file") {
+      const file = t.files?.[0];
+      t.value = ""; // the same picture can be chosen again
+      if (file) void this.useOwnWallpaper(file);
+      return;
     }
     if (t instanceof HTMLInputElement && t.name === "dapp-acct") {
       // ticking accounts on the "see your accounts" sheet: remembered, not re-rendered (the sheet re-renders by itself)
@@ -1840,6 +1967,9 @@ export class App {
       case "account-rename-cancel":
         this.s.renaming = null;
         this.render();
+        break;
+      case "wallpaper-remove":
+        void this.removeOwnWallpaper().then(() => this.render());
         break;
       case "send-to": {
         // "send back" from the activity list: the counterparty becomes the recipient, nothing else changes
@@ -2078,6 +2208,8 @@ export class App {
         if (typed === "DELETE") {
           localVaultStore.clear();
           clearWalletStores();
+          // a picture of the user's own is personal: it goes with the wallet (the theme and a built-in wallpaper stay)
+          void this.removeOwnWallpaper();
           void disableBiometrics(this.bio).catch(() => undefined);
           this.lock("Wallet deleted from this device.");
         }
@@ -2621,8 +2753,8 @@ export class App {
     ].join("");
     this.root.innerHTML = `
       <div class="shell">
-        ${header(inApp ? button(tr("Lock"), { action: "lock", variant: "ghost", mini: true }) : s.keys ? "" : `<span class="hexstrip">ML-DSA-44</span>`)}
-        ${inApp ? ticker(this.network.name, s.head, this.network.autoBlocks) : ""}
+        ${header(inApp ? button(tr("Lock"), { action: "lock", variant: "ghost", mini: true }) : s.keys || this.basic ? "" : `<span class="hexstrip">ML-DSA-44</span>`)}
+        ${inApp ? ticker(this.network.name, s.head, this.network.autoBlocks, this.basic ? "" : undefined) : ""}
         <div class="content ${inApp ? "" : "plain"}">
           ${notes}
           ${body}
@@ -2645,7 +2777,11 @@ export class App {
   private vWelcome() {
     return `
       <h1 class="wide" style="margin-top:24px">${tr("A wallet that a quantum computer cannot pick")}</h1>
-      <p>${tr("Your account is controlled by an <strong>ML-DSA-44</strong> key (the NIST post-quantum standard, FIPS 204) instead of secp256k1. The key lives only on this device, encrypted with a passphrase you choose, and is backed up by 24 words.")}</p>
+      <p>${
+        this.basic
+          ? tr("Your account is protected by a new kind of key that quantum computers cannot break. The key stays on this device, locked with a passphrase you choose, and is backed up by 24 words.")
+          : tr("Your account is controlled by an <strong>ML-DSA-44</strong> key (the NIST post-quantum standard, FIPS 204) instead of secp256k1. The key lives only on this device, encrypted with a passphrase you choose, and is backed up by 24 words.")
+      }</p>
       <div class="row">${button(tr("Create a new wallet"), { action: "create", variant: "primary" })}${button(tr("Import 24 words"), { action: "import" })}</div>
       <p class="fine" style="margin-top:16px">${tr("After you create it, send some KOIN to your new account and the wallet activates it by itself. This is a test build: use small amounts.")}</p>`;
   }
@@ -2773,10 +2909,15 @@ export class App {
       return `
         ${section("01", tr("Account"))}
         <h1>${tr("Activate your account")}</h1>
-        <p>${tr("Your wallet has its post-quantum key. To use it on <strong>{net}</strong>, send some {unit} to your account's address and the wallet activates it.", { net: esc(this.network.name), unit: esc(this.unit()) })}</p>
+        <p>${
+          this.basic
+            ? tr("Your wallet is ready. To start using it on <strong>{net}</strong>, send some {unit} to your account's address and the wallet does the rest.", { net: esc(this.network.name), unit: esc(this.unit()) })
+            : tr("Your wallet has its post-quantum key. To use it on <strong>{net}</strong>, send some {unit} to your account's address and the wallet activates it.", { net: esc(this.network.name), unit: esc(this.unit()) })
+        }</p>
         <div class="row">${button(tr("Show my account's address"), { action: "setup", variant: "primary" })}${button(tr("Settings"), { action: "settings" })}</div>`;
     }
     const unit = this.unit();
+    if (this.basic) return this.vHomeBasic(a);
     const sig = a.mode === "native" ? "ML-DSA-44 · 3,733\u00a0B" : "ML-DSA-44 · 2,420\u00a0B"; // the size never splits from its unit
     return `
       ${section("01", tr("Account"), hexStrip(a.address))}
@@ -2802,6 +2943,51 @@ export class App {
       ${this.vCollectibles()}`;
   }
 
+  /**
+   * The Basic skin's home: what an everyday wallet shows and nothing else. The account's name with its short
+   * address (a tap copies the whole one), the balance and its value, mana as a bar, and the actions. No block
+   * number, no address bytes, no signature size; the full address is on the Receive screen.
+   */
+  private vHomeBasic(a: Account) {
+    const s = this.s;
+    return `
+      ${this.accountPicker()}
+      ${this.waitingNotice()}
+      ${this.checkNotice(a)}
+      ${card(`
+        <div class="acct-head">
+          <span class="name">${esc(a.label)}</span>
+          <button class="chip" type="button" data-action="copy" data-copy="${esc(a.address)}" title="${tr("Copy address")}"><span>${esc(shortAddr(a.address))}</span><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><span class="sr-only">${tr("Copy address")}</span></button>
+        </div>
+        <div style="margin-top:18px" id="home-balance">${balance(s.balance === null ? null : fmtAmount(formatKoin(s.balance)), this.unit())}</div>
+        <div class="s" id="home-usd" style="margin-top:4px">${esc(this.usdLine())}</div>
+        <div class="mana">
+          <div class="top"><span>${tr("Mana")}</span><span id="home-mana">${esc(this.manaPercent())}</span></div>
+          <div class="bar"><i id="home-mana-bar" style="width:${this.manaPercentNumber()}%"></i></div>
+          <div class="hint" id="home-mana-full">${esc(this.manaNote())}</div>
+        </div>
+        <div class="actions">
+          ${canSign(a) ? button(tr("Send"), { action: "send", variant: "primary" }) : button(tr("Watch-only"), { type: "button", disabled: true, title: tr("Watch-only: this wallet has no key for this address") })}
+          ${button(tr("Receive"), { action: "receive" })}
+        </div>
+        <p class="fine acts" style="margin-top:12px">${linkButton(tr("Refresh"), "refresh")}${this.network.explorerAddress ? ` · <a class="link" href="${esc(this.network.explorerAddress(a.address))}" target="_blank" rel="noopener noreferrer">${tr("Explorer")}</a>` : ""}</p>`)}
+      ${this.vTokens()}
+      ${this.vCollectibles()}`;
+  }
+  /** Mana as a share of the most the account can hold, which is its balance: 0 to 100, or null while unknown. */
+  private manaPercentNumber(): number {
+    const { balance: b, mana: m } = this.s;
+    if (b === null || m === null || b <= 0n) return 0;
+    return Math.max(0, Math.min(100, Number((m * 100n) / b)));
+  }
+  private manaPercent(): string {
+    return this.s.balance === null || this.s.mana === null ? "…" : `${this.manaPercentNumber()}%`;
+  }
+  /** Under the bar: how long until it is full, or in a few words what mana is for. */
+  private manaNote(): string {
+    return this.manaFullLine() || tr("Mana pays for your transactions and refills by itself.");
+  }
+
   private vCollectibles(): string {
     const cols = this.collectionList();
     const rows = cols
@@ -2811,6 +2997,16 @@ export class App {
         return `<li>${tile(c.symbol || c.name)}<span class="grow"><span class="t">${esc(c.name || c.symbol)}</span> ${count}<br><span class="s">${esc(c.symbol)} · ${linkButton(tr("remove"), "collection-remove", { address: c.address })}</span></span>${button(tr("Open"), { action: "nft-collection", mini: true, data: { address: c.address } })}</li>`;
       })
       .join("");
+    if (this.basic)
+      return `
+      ${section("03", tr("Collectibles"))}
+      ${cols.length ? list(rows) : `<p class="mute">${tr("No collectibles yet.")}</p>`}
+      <details class="more"><summary>${tr("Add a collection")}</summary>
+        <form data-form="add-collection" class="field inline">
+          <label><span>${tr("Contract address")}</span>${input({ name: "address", class: "mono", placeholder: "1…", autocomplete: "off", required: true })}</label>
+          ${button(tr("Add"), { mini: true })}
+        </form>
+      </details>`;
     return `
       ${section("03", tr("Collectibles"), cols.length === 1 ? tr("1 collection") : tr("{n} collections", { n: cols.length }))}
       ${cols.length ? list(rows) : `<p class="mute">${tr("No collections yet. Add one by its contract address (KCS-5).")}</p>`}
@@ -2847,7 +3043,7 @@ export class App {
       <div class="nft-hero">${meta?.image ? `<img src="${esc(meta.image)}" alt="">` : `#${esc(t.label)}`}</div>
       <h1>${esc(meta?.name || `#${t.label}`)}</h1>
       ${meta?.description ? `<p class="mute">${esc(meta.description)}</p>` : ""}
-      <div style="margin-top:12px">${stat(tr("Collection"), esc(col?.name || shortAddr(t.collection)))}${stat(tr("Token id"), `#${esc(t.label)}`)}${stat(tr("Contract"), esc(shortAddr(t.collection)))}</div>
+      <div style="margin-top:12px">${stat(tr("Collection"), esc(col?.name || shortAddr(t.collection)))}${stat(tr("Token id"), `#${esc(t.label)}`)}${this.basic ? "" : stat(tr("Contract"), esc(shortAddr(t.collection)))}</div>
       <div class="row">${a && canSign(a) ? button(tr("Send"), { action: "nft-send", variant: "primary" }) : ""}${button(tr("Back"), { action: "nft-back", variant: "ghost" })}</div>`;
   }
 
@@ -2865,7 +3061,7 @@ export class App {
         }</div></label>
         <datalist id="contacts">${(this.s.book?.list() ?? []).map((c) => `<option value="${esc(c.address)}">${esc(c.name || short(c.address))}</option>`).join("")}</datalist>
         <p class="fine">${tr("The collectible leaves this account for good once the transaction is in a block. A first-time or look-alike recipient asks you to confirm it before anything is signed.")}</p>
-        <div class="row">${button(tr("Sign and send"), { variant: "primary" })}${button(tr("Back"), { action: "nft-token-back", variant: "ghost" })}</div>
+        <div class="row">${button(this.basic ? tr("Send") : tr("Sign and send"), { variant: "primary" })}${button(tr("Back"), { action: "nft-token-back", variant: "ghost" })}</div>
       </form>`;
   }
 
@@ -2883,6 +3079,18 @@ export class App {
           `<li data-token="${esc(t.address)}">${tile(t.symbol)}<span class="grow"><span class="t">${esc(t.name)}</span><br><span class="s">${esc(t.symbol)}${t.custom ? ` · ${tr("added")} ${linkButton(tr("remove"), "token-remove", { address: t.address })}` : ""}</span></span><span class="amt">${esc(this.tokenAmount(t))}</span></li>`,
       )
       .join("");
+    if (this.basic)
+      return `
+      ${section("02", tr("Tokens"))}
+      ${list(rows)}
+      <details class="more"><summary>${tr("Add a token")}</summary>
+        <label class="check"><input type="checkbox" name="hideZero" ${s.hideZero ? "checked" : ""}> ${tr("Hide zero balances")}</label>
+        <form data-form="add-token" class="field inline">
+          <label><span>${tr("Contract address")}</span>${input({ name: "address", class: "mono", placeholder: "1…", autocomplete: "off", required: true })}</label>
+          ${button(tr("Add"), { mini: true })}
+        </form>
+        <p class="fine">${tr("Name, symbol and decimals are read from the contract itself. The list is this wallet's own; nothing is fetched from anyone's server.")}</p>
+      </details>`;
     return `
       ${section("02", tr("Tokens"), tr("{a} of {b}", { a: shown.length, b: tokens.length }))}
       <label class="check" style="margin-bottom:8px"><input type="checkbox" name="hideZero" ${s.hideZero ? "checked" : ""}> ${tr("Hide zero balances")}</label>
@@ -2910,8 +3118,12 @@ export class App {
         }</div></label>
         <datalist id="contacts">${(this.s.book?.list() ?? []).map((c) => `<option value="${esc(c.address)}">${esc(c.name || short(c.address))}</option>`).join("")}</datalist>
         <label class="field"><span id="amount-label">${tr("Amount ({symbol})", { symbol: esc(tok.symbol) })}</span><div class="withbtn">${input({ name: "amount", class: "mono", inputmode: "decimal", autocomplete: "off", required: true, placeholder: "0.5" })}${button(tr("Max"), { action: "send-max", mini: true, title: tr("The most this account can send now") })}</div></label>
-        <p class="fine">${tr("From {label} on {net}, signed here with ML-DSA-44 ({sig}). A first-time or look-alike recipient asks you to confirm it before anything is signed.", { label: esc(a?.label ?? ""), net: esc(this.network.name), sig: a?.mode === "native" ? tr("3,733-byte native entry") : tr("2,420-byte signature") })}</p>
-        <div class="row">${button(tr("Sign and send"), { variant: "primary" })}${button(tr("Back"), { action: "back-home", variant: "ghost" })}</div>
+        <p class="fine">${
+          this.basic
+            ? tr("From {label} on {net}. A first-time or look-alike recipient asks you to confirm it before anything is signed.", { label: esc(a?.label ?? ""), net: esc(this.network.name) })
+            : tr("From {label} on {net}, signed here with ML-DSA-44 ({sig}). A first-time or look-alike recipient asks you to confirm it before anything is signed.", { label: esc(a?.label ?? ""), net: esc(this.network.name), sig: a?.mode === "native" ? tr("3,733-byte native entry") : tr("2,420-byte signature") })
+        }</p>
+        <div class="row">${button(this.basic ? tr("Send") : tr("Sign and send"), { variant: "primary" })}${button(tr("Back"), { action: "back-home", variant: "ghost" })}</div>
       </form>`;
   }
 
@@ -2938,6 +3150,14 @@ export class App {
   private vSent() {
     const t = this.s.sent!;
     const link = this.network.explorerTx?.(t.txId);
+    // Basic: the amount, how it went and a link to look it up. The transaction's id is only shown where no explorer can show it.
+    if (this.basic)
+      return `
+      ${section("01", t.burned ? tr("Burn") : tr("Send"))}
+      <h1>${t.waiting ? (t.burned ? tr("Burned, waiting for a block") : tr("Sent, waiting for a block")) : t.block ? (t.burned ? tr("Burned") : tr("Sent")) : tr("Submitted")}</h1>
+      ${card(`<span class="lbl">${t.burned ? tr("Burned for the same amount of VHP") : tr("Sent")}</span><div class="bal"><span class="v" style="font-size:28px">${esc(fmtAmount(t.amount))}</span><span class="u">${esc(t.symbol)}</span></div>${link ? "" : `<span class="lbl" style="margin-top:12px">${tr("Transaction")}</span><code class="address addr sm box" style="color:var(--ink)">${esc(t.txId)}</code>`}`)}
+      ${link ? `<p style="margin-top:12px"><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${tr("Open in explorer")}</a></p>` : ""}
+      <div class="row">${button(tr("Done"), { action: "back-home", variant: "primary" })}</div>`;
     return `
       ${section("01", t.burned ? tr("Burn") : tr("Send"), t.waiting ? tr("waiting") : t.block ? tr("mined") : tr("submitted"))}
       <h1>${t.waiting ? (t.burned ? tr("Burned, waiting for a block") : tr("Sent, waiting for a block")) : t.block ? tr("Mined") : tr("Submitted")}</h1>
@@ -2965,7 +3185,9 @@ export class App {
     const tokens = this.tokenList();
     const rows = h
       .map((i) => {
-        let main = `<span class="t">${esc(i.summary)}</span>`;
+        // a transaction that moved none of this account's tokens (an approval, a call to a contract): Basic names it in words
+        const plain = i.summary === "transaction" ? tr("Other transaction") : i.summary === "block produced" ? tr("Block produced") : i.summary;
+        let main = `<span class="t">${esc(this.basic ? plain : i.summary)}</span>`;
         let amt = "";
         if (i.direction && i.contract && !i.valueBase) {
           const col = this.collectionList().find((c) => c.address === i.contract);
@@ -2995,14 +3217,15 @@ export class App {
           main = `<span class="t">${tr("Burned")} ${esc(value)} ${esc(this.unit())}</span> <span class="s">${tr("for VHP")}${i.reverted ? " " + tr("(reverted)") : ""}</span>`;
           amt = `<span class="amt">−${esc(value)}</span>`;
         }
-        const meta = [i.txId ? esc(short(i.txId)) : "", i.blockHeight ? `block ${esc(fmtAmount(i.blockHeight))}` : "", i.transfers > 1 ? tr("{n} transfers in this transaction; one is shown", { n: i.transfers }) : ""].filter(Boolean).join(" · ");
+        // Basic leaves out the transaction's id and block number (the explorer link shows both)
+        const meta = [!this.basic && i.txId ? esc(short(i.txId)) : "", !this.basic && i.blockHeight ? `block ${esc(fmtAmount(i.blockHeight))}` : "", i.transfers > 1 ? tr("{n} transfers in this transaction; one is shown", { n: i.transfers }) : ""].filter(Boolean).join(" · ");
         const explorer = i.txId && this.network.explorerTx ? this.network.explorerTx(i.txId) : null;
         const acts = [
           i.counterparty ? linkButton(tr("copy address"), "copy", { copy: i.counterparty }) : "",
           i.counterparty && i.direction === "in" && a?.mode === "pqwallet" ? linkButton(tr("send back"), "send-to", { address: i.counterparty }) : "",
           explorer ? `<a class="link" href="${esc(explorer)}" target="_blank" rel="noopener noreferrer">${tr("explorer")}</a>` : "",
         ].filter(Boolean);
-        return listRow(`${main}<br><span class="s mono">${meta}</span>${acts.length ? `<br><span class="s acts">${acts.join(" · ")}</span>` : ""}`, amt);
+        return listRow(`${main}${meta ? `<br><span class="s mono">${meta}</span>` : ""}${acts.length ? `<br><span class="s acts">${acts.join(" · ")}</span>` : ""}`, amt);
       })
       .join("");
     return `
@@ -3024,7 +3247,7 @@ export class App {
               <label><span>${tr("Pairing link")}</span>${input({ name: "uri", class: "mono", autocomplete: "off", placeholder: "wc:…", required: true })}</label>
               ${scanBtn}${button(tr("Connect"), { mini: true })}
             </form>
-            ${this.s.wcLog.length ? `<details class="wclog"><summary>${tr("WalletConnect log")}</summary><ul>${this.s.wcLog.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>` : ""}
+            ${this.s.wcLog.length && !this.basic ? `<details class="wclog"><summary>${tr("WalletConnect log")}</summary><ul>${this.s.wcLog.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>` : ""}
             ${sessions.length ? `${section(null, tr("Connected dapps"))}${list(sessions.map((w) => listRow(`<span class="t">${esc(w.name)}</span><br><span class="s mono">${esc(w.origin)}</span>`, linkButton(tr("disconnect"), "wc-disconnect", { topic: w.topic }))).join(""))}` : `<p class="mute">${tr("No dapp connected through WalletConnect.")}</p>`}`
           : `<p class="mute">${tr("Needs a free project id from cloud.reown.com, entered once under Settings › WalletConnect.")}</p>`
       }`;
@@ -3095,7 +3318,10 @@ export class App {
         ${section("03", tr("Dapps"), tr("curated"))}
         ${d.open ? `<div class="row tight" style="margin-bottom:12px">${button(tr("Back to {page}", { page: esc(d.title || hostOf(d.url)) }), { action: "dapp-restore", variant: "primary" })}${button(tr("Close the page"), { action: "dapp-close", variant: "ghost" })}</div>
         <p class="fine" style="margin-bottom:12px">${tr("If this site will not connect again, reset it: what it stored on this phone is cleared and the page loads fresh. Nothing in the wallet changes.")} ${linkButton(tr("Reset this site"), "dapp-reset")}</p>` : ""}
-        ${list((dappList as { dapps: Array<{ id: string; name: string; summary: string; url: string }> }).dapps.map((x) => `<li>${tile(x.name)}<span class="grow"><span class="t">${esc(x.name)}</span><br><span class="s">${esc(x.summary)}</span></span>${button(tr("Open"), { action: "dapp-open", mini: true, data: { url: x.url } })}</li>`).join(""))}
+        ${list((dappList as { dapps: Array<{ id: string; name: string; summary: string; url: string; tags?: string[] }> }).dapps
+          // the wallet's own test page is a tester's tool: Basic leaves it out of the list (its address still works under "Or any address")
+          .filter((x) => !(this.basic && x.tags?.includes("test")))
+          .map((x) => `<li>${tile(x.name)}<span class="grow"><span class="t">${esc(x.name)}</span><br><span class="s">${esc(x.summary)}</span></span>${button(tr("Open"), { action: "dapp-open", mini: true, data: { url: x.url } })}</li>`).join(""))}
         <form data-form="dapp-open" class="field inline">
           <label><span>Or any address</span>${input({ name: "url", class: "mono", inputmode: "url", autocomplete: "off", placeholder: "https://…", required: true })}</label>
           ${button(tr("Go"), { mini: true })}
@@ -3104,7 +3330,9 @@ export class App {
           this.native
             ? tr("Sites see your account address only after you allow it, and every signature is approved here in the wallet, never on the page. The list is this wallet's own.")
             : isExtension()
-              ? tr("Each opens in a new tab. The page finds this wallet through window.kondor and every request comes back here for approval. The list is this wallet's own.")
+              ? this.basic
+                ? tr("Each opens in a new tab. Every request from the page comes back here for you to approve. The list is this wallet's own.")
+                : tr("Each opens in a new tab. The page finds this wallet through window.kondor and every request comes back here for approval. The list is this wallet's own.")
               : tr("Each opens in a new tab. A web page cannot reach this wallet directly: connect it through WalletConnect below, or use the extension or the phone app. The list is this wallet's own.")
         }</p>
         ${this.vWalletConnect()}
@@ -3146,13 +3374,24 @@ export class App {
     const hasHere = this.visibleAccounts().some((a) => a.mode === "pqwallet");
     const sel = (name: string, options: Array<[string, string]>, current: string) =>
       `<select name="${name}">${options.map(([v, l]) => `<option value="${esc(v)}" ${v === current ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+    const basic = this.basic;
+    const cur = this.account();
+    // the WalletConnect project id: its own section in the detailed look, under Advanced in Basic (a built-in id works without it)
+    const wcSettings = `
+      ${section(null, tr("WalletConnect"), this.wcProjectId() ? tr("on") : tr("off"))}
+      <p class="${basic ? "fine" : "mute"}">${tr("Connects dapps on other devices (KoinDX, Vortex Bridge) through the WalletConnect relay. It needs a project id: create a free one at cloud.reown.com and paste it here. The id is a public identifier, not a secret.")}</p>
+      <form data-form="wc-project" class="field inline">
+        <label><span>${tr("Project id")}</span>${input({ name: "projectId", class: "mono", autocomplete: "off", spellcheck: "false", value: pref.get(PREF_WC_PROJECT) ?? "", placeholder: WC_PROJECT_DEFAULT ? tr("built-in id in use") : "" })}</label>
+        ${button(tr("Save"), { mini: true })}
+      </form>`;
+    const networks = networkChoices(basic, this.s.networkName);
     return `
       ${section("04", tr("Settings"), esc(__APP_VERSION__))}
       <h1>${tr("Settings")}</h1>
       ${section(null, tr("Accounts"))}
       ${
         items.length
-          ? list(items.map((a) => listRow(`<span class="t">${esc(a.label)}</span>${a.mode === "watch" ? ` <span class="s">${tr("watch-only")}</span>` : ""}<br><span class="s mono">${esc(a.address)}</span><br><span class="s acts">${linkButton(tr("rename"), "account-rename", { address: a.address })} · ${a.derived ? tr("found from your 24 words") : linkButton(tr("remove"), "remove-account", { index: a.index })}</span>`, "")).join(""))
+          ? list(items.map((a) => listRow(`<span class="t">${esc(a.label)}</span>${a.mode === "watch" ? ` <span class="s">${tr("watch-only")}</span>` : ""}<br><span class="s mono">${esc(basic ? shortAddr(a.address) : a.address)}</span><br><span class="s acts">${linkButton(tr("rename"), "account-rename", { address: a.address })} · ${a.derived ? tr("found from your 24 words") : linkButton(tr("remove"), "remove-account", { index: a.index })}</span>`, "")).join(""))
           : `<p class="mute">${tr("No account on {net} yet.", { net: esc(net) })}</p>`
       }
       ${this.s.renaming && items.some((a) => a.address === this.s.renaming) ? `<form data-form="account-rename" class="field inline">
@@ -3203,26 +3442,41 @@ export class App {
       <p class="mute">${tr("A second passphrase can open a separate, small wallet to show under pressure. It is chosen when a wallet is created or imported on this device and at no other time; this screen never says whether one exists, and nothing here can add or replace one.")}</p>
       <p class="fine">${tr("To add or change one: make sure you have your 24 words, delete the wallet from this device (Danger, below), import the words again and open \"Duress wallet\" on the passphrase screen. Contacts and the other things kept only on this device start empty after that.")}</p>
 
-      ${section(null, tr("WalletConnect"), this.wcProjectId() ? tr("on") : tr("off"))}
-      <p class="mute">${tr("Connects dapps on other devices (KoinDX, Vortex Bridge) through the WalletConnect relay. It needs a project id: create a free one at cloud.reown.com and paste it here. The id is a public identifier, not a secret.")}</p>
-      <form data-form="wc-project" class="field inline">
-        <label><span>${tr("Project id")}</span>${input({ name: "projectId", class: "mono", autocomplete: "off", spellcheck: "false", value: pref.get(PREF_WC_PROJECT) ?? "", placeholder: WC_PROJECT_DEFAULT ? tr("built-in id in use") : "" })}</label>
-        ${button(tr("Save"), { mini: true })}
-      </form>
+      ${basic ? "" : wcSettings}
+
+      ${
+        // Basic keeps the home card to Send and Receive; burning for VHP is for those who produce blocks, and lives here
+        basic && cur && canSign(cur) && this.network.pob
+          ? `${section(null, tr("Mining"))}
+      <p class="mute">${tr("Burn {unit} from {label} for VHP, to take part in producing blocks (mining). Burning cannot be undone.", { unit: esc(this.unit()), label: esc(cur.label) })}</p>
+      <div class="row tight">${button(tr("Burn for VHP"), { action: "burn" })}</div>`
+          : ""
+      }
 
       ${section(null, tr("Network"))}
-      ${field(tr("Node"), sel("network", Object.keys(NETWORKS).map((n) => [n, n === "testnet" ? "testnet (Harbinger)" : n]), this.s.networkName))}
+      ${field(basic ? tr("Network") : tr("Node"), sel("network", networks, this.s.networkName))}
       ${net === "devnet" ? `<form data-form="devnet-rpc" class="field inline"><label><span>Devnet RPC</span>${input({ name: "rpc", class: "mono", value: pref.get(PREF_DEVNET_RPC) ?? "http://127.0.0.1:8080/" })}</label>${button(tr("Save"))}</form>` : ""}
 
       ${section(null, tr("Appearance"))}
-      ${field(tr("Theme"), sel("theme", [["system", tr("Follow the system")], ["light", tr("Light")], ["dark", tr("Dark")]], this.s.theme))}
+      ${field(tr("Theme"), sel("theme", [["system", tr("Follow the system")], ["light", tr("Light")], ["dark", tr("Dark")], ["basic", tr("Basic")], ["graffiti", tr("Graffiti")]], this.s.theme))}
+      ${field(tr("Wallpaper"), sel("wallpaper", [[WALL_NONE, tr("None")], ...WALLPAPERS.map((w): [string, string] => [w.id, tr(w.label)]), ...(this.ownWall ? [[WALL_CUSTOM, tr("Your own picture")] as [string, string]] : [])], this.s.wallpaper))}
+      <div class="row tight">
+        <label class="btn mini filepick">${tr("Use your own picture…")}<input type="file" name="wallpaper-file" accept="image/*" class="sr-only"></label>
+        ${this.ownWall ? button(tr("Remove your picture"), { action: "wallpaper-remove", mini: true, variant: "ghost" }) : ""}
+      </div>
+      <p class="fine">${tr("A wallpaper sits faintly behind the wallet. Your own picture is shrunk and kept on this device only. It is never uploaded.")}</p>
       ${field(tr("Language"), sel("lang", LANGUAGES.map((l) => [l.code, l.name]), currentLanguage()))}
 
       ${section(null, tr("About"))}
-      <p class="mute">${tr("Sparán {version}, a post-quantum wallet for Koinos. Open source, MIT. Accounts are controlled by an ML-DSA-44 key (FIPS 204). Keys never leave this device. A test build, not audited.", { version: esc(__APP_VERSION__) })}</p>
+      <p class="mute">${
+        basic
+          ? tr("Sparán {version}, a post-quantum wallet for Koinos. Open source. Your keys never leave this device. A test build, not audited.", { version: esc(__APP_VERSION__) })
+          : tr("Sparán {version}, a post-quantum wallet for Koinos. Open source, MIT. Accounts are controlled by an ML-DSA-44 key (FIPS 204). Keys never leave this device. A test build, not audited.", { version: esc(__APP_VERSION__) })
+      }</p>
       <p class="fine"><a href="https://wallet.koinosproof.com/privacy.html" target="_blank" rel="noopener noreferrer">${tr("Privacy")}</a> · <a href="https://github.com/Justyoureverydaynormalguybob/koinos-pq-wallet" target="_blank" rel="noopener noreferrer">${tr("Source code")}</a></p>
 
       <details class="adv"><summary>Advanced</summary>
+        ${basic ? wcSettings : ""}
         ${section(null, tr("Add an account by address"))}
         <p class="fine">${tr("Only for an account set up with the koinos-pq command-line tool. Accounts this wallet activates are found automatically.")}</p>
         <form data-form="add-account" class="field inline">
@@ -3253,7 +3507,11 @@ export class App {
         ${section("01", tr("Account"), "ready")}
         <h1>${tr("Account ready")}</h1>
         ${addressStrip(r.account, { box: true })}
-        <p style="margin-top:12px">${r.uploadTx && r.uploadTx === r.registerTx ? tr("Contract installed and key registered in one transaction, {tx}.", { tx: link(r.uploadTx) }) : tr("Contract installed {tx1}, key registered {tx2}.", { tx1: link(r.uploadTx), tx2: link(r.registerTx) })} ${tr("From now on only this wallet's post-quantum key can move this account.")}</p>
+        <p style="margin-top:12px">${
+          this.basic
+            ? tr("Your account is active. From now on only this wallet, or your 24 words, can move what is in it.")
+            : `${r.uploadTx && r.uploadTx === r.registerTx ? tr("Contract installed and key registered in one transaction, {tx}.", { tx: link(r.uploadTx) }) : tr("Contract installed {tx1}, key registered {tx2}.", { tx1: link(r.uploadTx), tx2: link(r.registerTx) })} ${tr("From now on only this wallet's post-quantum key can move this account.")}`
+        }</p>
         <div class="row">${button(tr("Go to the account"), { action: "setup-done", variant: "primary" })}</div>`;
     }
     if (st.running) {
@@ -3261,8 +3519,13 @@ export class App {
         ${section("01", tr("Account"), "activating")}
         <h1>${tr("Activating your account")}</h1>
         ${addressStrip(st.account, { box: true })}
-        ${notice("busy", `${esc(st.status?.message ?? tr("Starting"))}${st.status?.txId ? ` <code>${esc(short(st.status.txId))}</code>` : ""}`)}
-        <p class="fine">${tr("One transaction, waiting for its block; usually under a minute. Keep this page open.")}${this.network.autoBlocks ? "" : " " + tr("On the devnet, produce blocks with devnet/produce-block.mjs.")}</p>`;
+        ${
+          this.basic
+            ? // the step in everyday words, without the transaction's id
+              notice("busy", st.status?.step === "checking" ? tr("Checking your account") : st.status?.step === "verifying" || st.status?.step === "done" ? tr("Almost done") : tr("Activating your account"))
+            : notice("busy", `${esc(st.status?.message ?? tr("Starting"))}${st.status?.txId ? ` <code>${esc(short(st.status.txId))}</code>` : ""}`)
+        }
+        <p class="fine">${this.basic ? tr("This usually takes under a minute. Keep this page open.") : tr("One transaction, waiting for its block; usually under a minute. Keep this page open.")}${this.network.autoBlocks ? "" : " " + tr("On the devnet, produce blocks with devnet/produce-block.mjs.")}</p>`;
     }
     const need = this.needed(st);
     const funded = need !== null && st.mana !== null && st.mana >= need;
@@ -3274,13 +3537,18 @@ export class App {
         <canvas id="qr-setup" class="qr" width="180" height="180" aria-label="QR code of your account's address"></canvas>
         ${addressStrip(st.account, { box: true })}
         <div class="row tight">${button(tr("Copy address"), { action: "copy", data: { copy: st.account } })}</div>`, `style="text-align:center"`)}
-      <p id="setup-mana" class="${funded ? "note ok" : "mute"}" style="margin-top:12px">${need !== null ? esc(this.manaLine(st.mana, need)) : tr("Pricing the activation from the node…")}</p>
+      <p id="setup-mana" class="${funded ? "note ok" : "mute"}" style="margin-top:12px">${need !== null ? esc(this.manaLine(st.mana, need)) : this.basic ? tr("Working out how much is needed…") : tr("Pricing the activation from the node…")}</p>
       ${st.key > 0 ? `<p style="margin-top:12px">${tr("Send it from your first account or from anywhere else. The {unit} stays yours in the new account. Until it is activated it is not in the account list; you can leave this screen and come back with Create another account, the address stays the same.", { unit: esc(unit) })}</p>${
         this.account() && canSign(this.account()!) ? `<div class="row tight">${button(tr("Send to it from {name}", { name: esc(this.account()!.label) }), { action: "send-to", data: { address: st.account } })}</div>` : ""
       }` : ""}
       ${st.failed ? `${notice("danger", tr("Activation stopped: {why}", { why: esc(st.failed) }))}<div class="row tight">${button(tr("Try again"), { action: "setup-retry", variant: "primary" })}</div>` : ""}
-      <p class="fine" style="margin-top:12px">${tr("As soon as it holds enough, the wallet activates it by itself: it installs the post-quantum check on the account and registers your key, together in one transaction signed here. From then on only your 24 words can move the account. The {unit} stays yours; activation is paid with the account's mana, which refills over five days. Keep this page open until it says the account is ready.", { unit: esc(unit) })}</p>
-      <p class="fine">${tr("Good to know: the activation is signed once with an ordinary (not post-quantum) key made from your words, and that publishes its public key. The same words give this same address on every Koinos network, so until the account is activated on another network too, that old kind of key is what controls the address there. Do not keep funds at this address on a network where you have not activated it.")}</p>
+      ${
+        this.basic
+          ? `<p class="fine" style="margin-top:12px">${tr("As soon as it holds enough, the wallet activates the account by itself. The {unit} stays yours: activating costs a little mana, which refills by itself over five days. Keep this page open until it says the account is ready.", { unit: esc(unit) })}</p>
+      <p class="fine">${tr("Good to know: this address is the same on every Koinos network, but it only has this wallet's protection on a network once you have activated it there. Do not keep funds at this address on a network where you have not activated it.")}</p>`
+          : `<p class="fine" style="margin-top:12px">${tr("As soon as it holds enough, the wallet activates it by itself: it installs the post-quantum check on the account and registers your key, together in one transaction signed here. From then on only your 24 words can move the account. The {unit} stays yours; activation is paid with the account's mana, which refills over five days. Keep this page open until it says the account is ready.", { unit: esc(unit) })}</p>
+      <p class="fine">${tr("Good to know: the activation is signed once with an ordinary (not post-quantum) key made from your words, and that publishes its public key. The same words give this same address on every Koinos network, so until the account is activated on another network too, that old kind of key is what controls the address there. Do not keep funds at this address on a network where you have not activated it.")}</p>`
+      }
       <div class="row">${button(tr("Settings"), { action: "setup-cancel", variant: "ghost" })}</div>`;
   }
 
@@ -3308,7 +3576,7 @@ export class App {
             : `${check("checked", tr("I have compared the whole address"), false, "required")}
                ${field(tr("Save as a contact (optional)"), input({ name: "name", autocomplete: "off", placeholder: "name", maxlength: 40 }))}`
         }
-        <div class="row">${button(look ? tr("Send anyway") : tr("Sign and send"), { variant: look ? "danger" : "primary" })}${button(tr("Back"), { action: "send-cancel", variant: "ghost" })}</div>
+        <div class="row">${button(look ? tr("Send anyway") : this.basic ? tr("Send") : tr("Sign and send"), { variant: look ? "danger" : "primary" })}${button(tr("Back"), { action: "send-cancel", variant: "ghost" })}</div>
       </form>`;
   }
 
@@ -3365,7 +3633,7 @@ export class App {
     return `
       ${section("04", tr("Settings"), "biometrics")}
       <h1>${tr("Biometric unlock")}</h1>
-      <p>${tr("Your passphrase, once, so this wallet's key can be wrapped under a key kept by the device and released by its fingerprint or face check.")}</p>
+      <p>${this.basic ? tr("Type your passphrase once to turn it on. After that, your fingerprint or face opens the wallet.") : tr("Your passphrase, once, so this wallet's key can be wrapped under a key kept by the device and released by its fingerprint or face check.")}</p>
       <p class="fine">${tr("What is stored: the wrapped key, on this device only, never the passphrase or the 24 words. Biometrics open the wallet that turned them on last, whichever passphrase it has. Under pressure, turn them off or let the other wallet turn them on.")}</p>
       <form data-form="bio-enable">
         ${field(tr("Passphrase"), input({ name: "passphrase", type: "password", required: true, autofocus: true, autocomplete: "current-password" }))}
@@ -3392,8 +3660,12 @@ export class App {
         ${section("04", tr("Settings"), "backup")}
         <h1>${tr("Your 24 words")}</h1>
         ${card(words(this.s.exportWords.split(" ")))}
-        <p class="fine" style="margin-top:12px">${tr("Seed (hex, for the command-line tool's key file):")}</p>
-        <code class="address addr sm box">${esc(this.s.vault?.seedHex ?? "")}</code>
+        ${
+          this.basic
+            ? "" // the 24 words are the backup; the same secret in hex is for the command-line tool and only adds a second thing to leak
+            : `<p class="fine" style="margin-top:12px">${tr("Seed (hex, for the command-line tool's key file):")}</p>
+        <code class="address addr sm box">${esc(this.s.vault?.seedHex ?? "")}</code>`
+        }
         <div class="row">${button(tr("Done"), { action: "settings", variant: "primary" })}</div>`;
     }
     return `

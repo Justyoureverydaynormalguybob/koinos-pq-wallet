@@ -53,9 +53,17 @@
   --r-control: 6px;
   --r-card: 10px;
   --tabbar: 56px;
+  /* the wallpaper layer (html::before): JS sets the image and fades it in. Off by default.
+     A one-colour motif is painted in --wall-tint, at --wall-opacity times --wall-gain. */
+  --wall-image: none;
+  --wall-opacity: 0;
+  --wall-tint: var(--ink);
+  --wall-gain: 1;
 }
+/* System theme (no data-theme set) follows the OS. The explicit skins below set the attribute, so the
+   media query must NOT touch them, or a skin would be recoloured on a dark phone. */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
     --paper: #0f0f0e;
     --panel: #181816;
     --ink: #e9e6df;
@@ -71,14 +79,124 @@
   --grain-opacity: 0.06;
 }
 
+/* Basic: an everyday wallet. Flat panels, a calm blue accent, no film grain, softer corners. The app also
+   shows less under this skin (see `basic` in app.ts): no block numbers, address bytes or signature sizes. */
+:root[data-theme="basic"] {
+  color-scheme: light;
+  --paper: #f4f5f7;
+  --panel: #ffffff;
+  --ink: #141a22;
+  --mute: #5b6572;
+  --signal: #2563eb;
+  --on-signal: #ffffff;
+  --grain-opacity: 0;
+  --line: color-mix(in srgb, var(--mute) 28%, transparent);
+  --r-control: 10px;
+  --r-card: 14px;
+}
+/* Basic in OS dark: still clean, just dark. */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="basic"] {
+    --paper: #0d1117;
+    --panel: #161b22;
+    --ink: #e6edf3;
+    --mute: #8b949e;
+    --signal: #4f8cff;
+  }
+}
+
+/* Graffiti: a dark street look. Near-black, a vivid magenta accent, heavier grain, bolder corners. */
+:root[data-theme="graffiti"] {
+  color-scheme: dark;
+  --paper: #0b0b0d;
+  --panel: #16161c;
+  --ink: #f2f2f0;
+  --mute: #9a93c0;
+  --signal: #ff2db3;
+  --on-signal: #0b0b0d;
+  --grain-opacity: 0.13;
+  --line: color-mix(in srgb, var(--signal) 32%, transparent);
+  --r-control: 4px;
+  --r-card: 8px;
+  /* motifs are sprayed in the accent, and a little stronger: pink on black needs it */
+  --wall-tint: var(--signal);
+  --wall-gain: 2.2;
+}
+/* Basic goes all the way: the device's own typeface, no stretched display type, and section and tab
+   labels in ordinary sentence case instead of spaced capitals. */
+:root[data-theme="basic"] {
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+:root[data-theme="basic"] h1,
+:root[data-theme="basic"] h1.wide,
+:root[data-theme="basic"] .wide,
+:root[data-theme="basic"] .mark,
+:root[data-theme="basic"] .bal .v { font-stretch: 100%; letter-spacing: -0.01em; }
+:root[data-theme="basic"] h1 { font-weight: 700; }
+:root[data-theme="basic"] .mark { text-transform: none; font-weight: 700; }
+:root[data-theme="basic"] .sec,
+:root[data-theme="basic"] .tabs a,
+:root[data-theme="basic"] .tabs button,
+:root[data-theme="basic"] .ticker,
+:root[data-theme="basic"] .foot,
+:root[data-theme="basic"] details.adv summary { font-family: var(--sans); letter-spacing: 0; text-transform: none; }
+:root[data-theme="basic"] .sec,
+:root[data-theme="basic"] details.adv summary { font-size: 14px; font-weight: 600; }
+:root[data-theme="basic"] .tabs a,
+:root[data-theme="basic"] .tabs button { font-size: 12px; }
+:root[data-theme="basic"] .field > span,
+:root[data-theme="basic"] .lbl,
+:root[data-theme="basic"] .stat .k { font-stretch: 100%; letter-spacing: 0; text-transform: none; }
+/* the readouts only an engineer reads: section numbers, address bytes in hex, the wordmark's hex dump and
+   the head block number. The app leaves the rest out itself. */
+:root[data-theme="basic"] .sec .n,
+:root[data-theme="basic"] .hexstrip,
+:root[data-theme="basic"] .mark .hex,
+:root[data-theme="basic"] #ticker-head { display: none; }
+:root[data-theme="basic"] .ticker { text-transform: capitalize; }
+:root[data-theme="basic"] .sec { color: var(--ink); font-size: 16px; font-weight: 700; border-bottom: 0; padding-bottom: 0; }
+:root[data-theme="basic"] .bal { justify-content: flex-start; }
+/* what stands at the right of a section title (a short address, a count) is a quiet aside, not a second title */
+:root[data-theme="basic"] .sec > span + span { font-size: 13px; font-weight: 500; color: var(--mute); }
+
 /* ---- base ---- */
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 /* nothing may make the page wider than the screen: a wide page lets the phone pan sideways and drags the
    fixed tab bar with it (seen with an unbroken address in a collectible description) */
 html { background: var(--paper); -webkit-text-size-adjust: 100%; overflow-x: hidden; }
+/* the wallpaper: a fixed layer over the paper fill and under the app. The body is transparent so it shows
+   through the gaps; cards keep their opaque --panel, so text never sits straight on a photo. Local only:
+   the image is a data: URL (built-in) or a blob: URL (the user's own picture), never fetched or uploaded. */
+html::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--wall-image, none);
+  background-size: var(--wall-size, cover);
+  background-position: var(--wall-position, center);
+  background-repeat: var(--wall-repeat, no-repeat);
+  opacity: var(--wall-opacity, 0);
+  transition: opacity 0.2s;
+}
+/* a one-colour motif (grid, dots, a coin): its shape is used as a mask and the skin's own colour shows
+   through, so the same motif suits every skin. A picture (above) keeps its own colours. */
+html[data-wall="motif"]::before {
+  background: var(--wall-tint);
+  opacity: calc(var(--wall-opacity, 0) * var(--wall-gain, 1));
+  -webkit-mask-image: var(--wall-image, none);
+  mask-image: var(--wall-image, none);
+  -webkit-mask-size: var(--wall-size, cover);
+  mask-size: var(--wall-size, cover);
+  -webkit-mask-position: var(--wall-position, center);
+  mask-position: var(--wall-position, center);
+  -webkit-mask-repeat: var(--wall-repeat, no-repeat);
+  mask-repeat: var(--wall-repeat, no-repeat);
+}
 body {
   margin: 0;
-  background: var(--paper);
+  background: transparent;
   color: var(--ink);
   font: 400 15px/1.35 var(--sans);
   min-height: 100vh;
@@ -204,6 +322,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.ghost:active { color: var(--on-signal); background: var(--signal); }
 .btn.mini { min-height: 36px; padding: 6px 12px; font-size: 13px; }
 .btn.block { width: 100%; }
+/* a button that is the label of a hidden file input (the wallpaper picker): show the keyboard focus on it */
+.btn.filepick { position: relative; }
+.btn.filepick:focus-within { outline: 2px solid var(--signal); outline-offset: 2px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .link { appearance: none; border: 0; background: none; padding: 0; color: var(--ink); text-decoration: underline; text-decoration-color: var(--signal); text-underline-offset: 3px; cursor: pointer; font: inherit; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
@@ -297,6 +418,30 @@ details.adv { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 
 details.adv summary { cursor: pointer; font: 500 13px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--mute); padding: 8px 0; }
 
 .foot { text-align: center; color: var(--mute); font: 500 11px/1.6 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; padding: 24px 0 8px; }
+
+/* ---- the Basic skin's home card: name and short address, mana as a bar, "add" forms folded away ---- */
+.acct-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.acct-head .name { font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip {
+  appearance: none; display: inline-flex; align-items: center; gap: 6px; flex: none;
+  min-height: 36px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  background: var(--paper); color: var(--mute); border: 1px solid var(--line);
+  font: 500 13px/1 var(--mono); -webkit-tap-highlight-color: transparent;
+}
+.chip svg { stroke: currentColor; fill: none; stroke-width: 1.75; }
+.chip:active { background: var(--signal); color: var(--on-signal); border-color: var(--signal); }
+.mana { margin-top: 16px; }
+.mana .top { display: flex; justify-content: space-between; font-size: 13px; color: var(--mute); margin-bottom: 6px; }
+.mana .top span:last-child { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mana .bar { height: 8px; border-radius: 999px; background: var(--paper); border: 1px solid var(--line); overflow: hidden; }
+.mana .bar i { display: block; height: 100%; background: var(--signal); border-radius: 999px; transition: width 0.3s; }
+.mana .hint { font-size: 13px; color: var(--mute); margin-top: 6px; }
+details.more { margin-top: 4px; }
+details.more summary { cursor: pointer; display: inline-flex; align-items: center; min-height: 44px; color: var(--signal); font-weight: 600; font-size: 15px; list-style: none; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary::before { content: "+"; display: inline-block; width: 1.1em; font-weight: 700; }
+details.more[open] summary::before { content: "\2212"; }
+@media (prefers-reduced-motion: reduce) { .mana .bar i { transition: none; } }
 
 /* ---- extension popup: Chrome sizes the popup to the document, up to 800x600 ---- */
 body.popup { width: 400px; }

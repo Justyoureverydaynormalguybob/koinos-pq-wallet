@@ -985,3 +985,33 @@ nothing was mined and no mana was used. Not a fault in the account or its contra
   the chain's words, not as the JSON it arrives in (`nodeSaid`, already used for dapp transactions).
 
 Tests: `test/multi-account.test.ts`.
+
+## Skins and wallpapers; a Basic skin that shows less (0.20.0)
+
+Settings › Appearance gains two skins (Basic, Graffiti) and a wallpaper behind the app. What matters for
+safety:
+
+- **Nothing is fetched.** The built-in wallpapers are SVGs in the bundle, shown as `data:` URLs; the
+  user's own picture is shown as a `blob:` URL. The Content-Security-Policy is unchanged (it already allowed
+  both for images).
+- **The user's own picture** is redrawn on a canvas at no more than 1600 px and stored as that new image, so
+  what a camera wrote into the file (place, time, device) is not kept. It lives in IndexedDB
+  (`koinos-pq-wallet/media`), apart from the vault and the preferences, is never uploaded, and is removed
+  when the wallet is deleted from the device. A file over 30 MB, or one that is not an image, is refused.
+- **One skin and one wallpaper for the whole app**, like the language: not per wallet. A picture that changed
+  with the wallet would tell a duress wallet from the main one. It is shown on the lock screen too, so a
+  personal picture is visible to anyone holding the phone.
+- **The layer cannot be touched or cover anything**: fixed, behind the app, `pointer-events: none`; cards keep
+  their opaque panels.
+- **Basic leaves out readouts, never a decision.** It drops the head block, address bytes, section numbers,
+  signature sizes and transaction ids, and says the first-run, activation and settings screens in plain
+  words. The same in every skin: the dapp approval sheet (`approval-view.ts`), the first-time and look-alike
+  recipient checks, the account warnings, the duress wallet's text, the Burn screen and its warning, and the
+  whole address on Receive and on the activation screen. The home card's short address copies the whole
+  one. The caution not to keep funds at the address on a network where it is not activated is kept, in
+  plain words.
+- In Basic the backup screen shows the 24 words and not the same secret again in hex; the network picker
+  lists mainnet and testnet, and the devnet only while it is the one in use; "Burn for VHP" is under
+  Settings › Mining and the wallet's own test page is not in the dapp list (its address still opens).
+
+Tests: `test/app-appearance.test.ts`.
